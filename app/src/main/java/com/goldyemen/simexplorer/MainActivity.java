@@ -291,7 +291,7 @@ private String networkName(int type) {
         case TelephonyManager.NETWORK_TYPE_LTE:
             return "4G LTE";
 
-        case TelephonyManager.NETWORK_TYPE_LTE_CA:
+        case 19:
             return "4G LTE Advanced";
 
         case TelephonyManager.NETWORK_TYPE_NR:
@@ -326,7 +326,6 @@ private String networkName(int type) {
             return "نوع آخر (" + type + ")";
     }
 }
-
 private String dataState(int state) {
 
     switch (state) {
