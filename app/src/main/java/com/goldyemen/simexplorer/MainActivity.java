@@ -3,11 +3,13 @@ package com.goldyemen.simexplorer;
 import android.Manifest;
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.Build;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.telephony.TelephonyManager;
-import android.content.Context;
+import android.se.omapi.SEService;
+import android.se.omapi.Reader;
 import android.view.Gravity;
-import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -19,6 +21,9 @@ public class MainActivity extends Activity {
 
 private LinearLayout content;
 private TelephonyManager telephony;
+private SEService seService;
+
+private TextView omapiResult;
 
 private final int permissionRequest = 100;
 
@@ -63,7 +68,7 @@ private void buildInterface() {
     content.addView(title);
 
     TextView subtitle = new TextView(this);
-    subtitle.setText("أداة فحص وتشخيص شرائح الاتصال");
+    subtitle.setText("أداة متقدمة لفحص وتشخيص شرائح الاتصال");
     subtitle.setTextSize(15);
     subtitle.setTextColor(Color.WHITE);
     subtitle.setGravity(Gravity.CENTER);
@@ -77,7 +82,7 @@ private void buildInterface() {
     refresh.setOnClickListener(v -> showInformation());
 }
 
-private void addCard(String heading, String value) {
+private TextView addCard(String heading, String value) {
 
     LinearLayout card = new LinearLayout(this);
     card.setOrientation(LinearLayout.VERTICAL);
@@ -108,13 +113,14 @@ private void addCard(String heading, String value) {
     card.addView(title);
     card.addView(result);
     content.addView(card);
+
+    return result;
 }
 
 private void showInformation() {
 
     if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
             != PackageManager.PERMISSION_GRANTED) {
-
         requestPermissions(
                 new String[]{Manifest.permission.READ_PHONE_STATE},
                 permissionRequest
@@ -122,7 +128,9 @@ private void showInformation() {
         return;
     }
 
-    content.removeViews(3, content.getChildCount() - 3);
+    if (content.getChildCount() > 3) {
+        content.removeViews(3, content.getChildCount() - 3);
+    }
 
     try {
 
@@ -161,74 +169,194 @@ private void showInformation() {
         addCard("رمز الشبكة",
                 safe(telephony.getNetworkOperator()));
 
-        addCard("نوع الشبكة",
-                networkName(telephony.getDataNetworkType()));
+        int networkType = telephony.getDataNetworkType();
+
+        addCard("نوع شبكة البيانات",
+                networkName(networkType));
 
         addCard("حالة الإنترنت",
                 dataState(telephony.getDataState()));
 
         addCard("التجوال",
-                telephony.isNetworkRoaming() ? "مفعّل" : "غير مفعّل");
+                telephony.isNetworkRoaming()
+                        ? "مفعّل" : "غير مفعّل");
 
         addCard("عدد منافذ الشرائح",
                 String.valueOf(telephony.getPhoneCount()));
 
-        addCard("تشخيص المكالمات",
-                "لا يمكن تحديد تفعيل خدمة المكالمات أو VoLTE "
-                + "من هذه المعلومات وحدها. يلزم اختبار الاتصال.");
+        addCard("تشخيص IMS و VoLTE",
+                "لا يمكن للتطبيق العادي تأكيد تسجيل IMS "
+                + "أو حالة VoLTE دون صلاحيات خاصة من النظام أو المشغل.");
 
-    } catch (SecurityException e) {
+        omapiResult = addCard(
+                "فحص OMAPI و Secure Element",
+                "جارٍ فحص الخدمة..."
+        );
 
-        addCard("خطأ الصلاحيات",
-                "لم يسمح النظام بقراءة معلومات الشريحة.");
+        checkOmapi();
 
     } catch (Exception e) {
 
-        addCard("خطأ",
-                "تعذر إكمال الفحص: " + e.getMessage());
+        addCard("خطأ في الفحص",
+                "تعذر قراءة بعض المعلومات: " + e.getMessage());
+    }
+}
+
+private void checkOmapi() {
+
+    if (Build.VERSION.SDK_INT < 28) {
+        omapiResult.setText(
+                "هذا الإصدار من Android لا يدعم واجهة OMAPI."
+        );
+        return;
+    }
+
+    try {
+
+        if (seService != null) {
+            seService.shutdown();
+            seService = null;
+        }
+
+        seService = new SEService(
+                this,
+                getMainExecutor(),
+                () -> runOnUiThread(() -> {
+
+                    try {
+
+                        if (seService == null ||
+                                !seService.isConnected()) {
+                            omapiResult.setText(
+                                    "تعذر الاتصال بخدمة Secure Element."
+                            );
+                            return;
+                        }
+
+                        Reader[] readers = seService.getReaders();
+
+                        if (readers.length == 0) {
+                            omapiResult.setText(
+                                    "الخدمة متاحة، لكن لم يتم العثور "
+                                    + "على قارئات Secure Element."
+                            );
+                            return;
+                        }
+
+                        StringBuilder result = new StringBuilder();
+
+                        for (Reader reader : readers) {
+
+                            result.append("القارئ: ")
+                                    .append(reader.getName())
+                                    .append("\n");
+
+                            result.append("وجود العنصر الآمن: ")
+                                    .append(
+                                            reader.isSecureElementPresent()
+                                                    ? "نعم" : "لا"
+                                    )
+                                    .append("\n\n");
+                        }
+
+                        omapiResult.setText(result.toString());
+
+                    } catch (Exception e) {
+
+                        omapiResult.setText(
+                                "تعذر قراءة القارئات: "
+                                + e.getMessage()
+                        );
+                    }
+                })
+        );
+
+    } catch (Exception e) {
+
+        omapiResult.setText(
+                "خدمة OMAPI غير متاحة أو رفض النظام الوصول إليها."
+        );
     }
 }
 
 private String safe(String value) {
-    return (value == null || value.isEmpty())
+    return value == null || value.isEmpty()
             ? "غير متاح" : value;
 }
 
 private String networkName(int type) {
 
     switch (type) {
+
         case TelephonyManager.NETWORK_TYPE_LTE:
             return "4G LTE";
+
+        case TelephonyManager.NETWORK_TYPE_LTE_CA:
+            return "4G LTE Advanced";
+
         case TelephonyManager.NETWORK_TYPE_NR:
             return "5G";
+
         case TelephonyManager.NETWORK_TYPE_HSPA:
         case TelephonyManager.NETWORK_TYPE_HSPAP:
             return "3G HSPA";
+
+        case TelephonyManager.NETWORK_TYPE_HSDPA:
+            return "3G HSDPA";
+
+        case TelephonyManager.NETWORK_TYPE_HSUPA:
+            return "3G HSUPA";
+
         case TelephonyManager.NETWORK_TYPE_UMTS:
-            return "3G";
+            return "3G UMTS";
+
         case TelephonyManager.NETWORK_TYPE_EDGE:
             return "2G EDGE";
+
         case TelephonyManager.NETWORK_TYPE_GPRS:
             return "2G GPRS";
+
+        case TelephonyManager.NETWORK_TYPE_GSM:
+            return "2G GSM";
+
+        case TelephonyManager.NETWORK_TYPE_UNKNOWN:
+            return "غير معروف حالياً (0)";
+
         default:
-            return "غير معروف (" + type + ")";
+            return "نوع آخر (" + type + ")";
     }
 }
 
 private String dataState(int state) {
 
     switch (state) {
+
         case TelephonyManager.DATA_CONNECTED:
             return "متصل";
+
         case TelephonyManager.DATA_CONNECTING:
             return "جارٍ الاتصال";
+
         case TelephonyManager.DATA_DISCONNECTED:
             return "غير متصل";
+
         case TelephonyManager.DATA_SUSPENDED:
             return "معلّق";
+
         default:
             return "غير معروف";
     }
+}
+
+@Override
+protected void onDestroy() {
+
+    if (seService != null) {
+        seService.shutdown();
+        seService = null;
+    }
+
+    super.onDestroy();
 }
 
 @Override
@@ -245,9 +373,6 @@ public void onRequestPermissionsResult(
             && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
 
         showInformation();
-    } else {
-        addCard("الصلاحية مطلوبة",
-                "اسمح للتطبيق بقراءة حالة الشريحة.");
     }
 }
 
